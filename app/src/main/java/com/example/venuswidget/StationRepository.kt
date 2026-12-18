@@ -62,6 +62,13 @@ class StationRepository(val context: Context) {
         /** Вікно, за яким рахуємо зміну ємності. */
         private const val WINDOW_MIN_MS = 3 * 60_000L
         private const val WINDOW_MAX_MS = 15 * 60_000L
+        /**
+         * Як часто дозволено автоматичний пошук станції, коли вона не відповідає.
+         * Широкомовний запит — не частіше ніж раз на 30 хв, перебір /24 — раз на 6 год.
+         * Часті пошуки, схоже, перезавантажували станцію; кнопка «Знайти» ці межі не враховує.
+         */
+        private const val AUTO_BROADCAST_MS = 30 * 60_000L
+        private const val AUTO_SCAN_MS = 6 * 60 * 60_000L
         /** Як часто оновлювати графік YASNO. */
         private const val SCHEDULE_TTL_MS = 30 * 60_000L
     }
@@ -86,17 +93,35 @@ class StationRepository(val context: Context) {
         get() = prefs.getString("address", null)
         set(value) = prefs.edit { putString("address", value) }
 
-    suspend fun discover(): MarstekClient.Device? {
-        val device = client.discover()
+    /** Пошук станції на вимогу користувача: з перебором /24. */
+    suspend fun discover(): MarstekClient.Device? = discover(fullScan = true)
+
+    private suspend fun discover(fullScan: Boolean): MarstekClient.Device? {
+        val now = System.currentTimeMillis()
+        prefs.edit {
+            putLong("discover_at", now)
+            if (fullScan) putLong("scan_at", now)
+        }
+        val device = client.discover(fullScan)
         if (device != null) stationIp = device.ip
         return device
+    }
+
+    /**
+     * Автоматичний пошук, коли станція не відповідає за відомою адресою (чи адреси ще немає).
+     * null, якщо пошук зараз не дозволено або станцію не знайдено.
+     */
+    private suspend fun autoDiscover(now: Long): MarstekClient.Device? {
+        if (now - prefs.getLong("discover_at", 0) < AUTO_BROADCAST_MS) return null
+        val fullScan = now - prefs.getLong("scan_at", 0) >= AUTO_SCAN_MS
+        return discover(fullScan)
     }
 
     // ---------------------------------------------------------------- станція
 
     /**
      * Опитує станцію, оновлює стан мережі й повертає подію, якщо стан змінився.
-     * @param withMode чи питати ще й режим роботи (зайвий запит, якщо опитуємо щохвилини).
+     * @param withMode чи питати ще й режим роботи (зайвий запит при частому опитуванні).
      */
     suspend fun refresh(withMode: Boolean = true): Pair<StationStatus, GridEvent?> {
         val now = System.currentTimeMillis()
@@ -104,13 +129,21 @@ class StationRepository(val context: Context) {
 
         if (!client.hasWifi()) return offline(prev, now, "телефон не в Wi-Fi") to null
 
-        var ip = stationIp ?: discover()?.ip
+        // Станція не відповіла — просто чекаємо наступного циклу, а не шукаємо її одразу:
+        // поки вона перезавантажується, сплески пакетів лише заважають їй піднятися.
+        var ip = stationIp
         var es = ip?.let { client.query(it, "ES.GetStatus") }
         if (es == null) {
-            ip = discover()?.ip
-            es = ip?.let { client.query(it, "ES.GetStatus") }
+            val found = autoDiscover(now)
+            if (found != null && found.ip != ip) {
+                ip = found.ip
+                es = client.query(ip, "ES.GetStatus")
+            }
         }
-        if (ip == null || es == null) return offline(prev, now, "станцію не знайдено") to null
+        if (ip == null || es == null) {
+            val note = if (ip == null) "станцію не знайдено" else "станція не відповідає"
+            return offline(prev, now, note) to null
+        }
 
         val bat = client.query(ip, "Bat.GetStatus")
         val modeResult = if (withMode) client.query(ip, "ES.GetMode") else null

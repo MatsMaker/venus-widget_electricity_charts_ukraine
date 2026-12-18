@@ -19,17 +19,23 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Постійне стеження: опитує станцію щохвилини і сповіщає, коли вона почала
+ * Постійне стеження: опитує станцію раз на 2 хв і сповіщає, коли вона почала
  * розряджатися (зникла мережа) або заряджатися (мережа повернулась).
  *
- * Щохвилинне опитування неможливе через WorkManager (мінімум 15 хв), тому це
+ * Поки станція не відповідає, паузи довшають (5, потім 10 хв): часте опитування
+ * й пошуки, схоже, перезавантажували станцію, а після перезавантаження їй треба
+ * дати спокійно піднятися.
+ *
+ * Таке часте опитування неможливе через WorkManager (мінімум 15 хв), тому це
  * foreground-сервіс із частковим wake lock: без нього в режимі сну телефон
  * «заморожує» таймери. Це коштує трохи заряду телефона.
  */
 class MonitorService : Service() {
 
     companion object {
-        private const val INTERVAL_MS = 60_000L
+        private const val INTERVAL_MS = 2 * 60_000L
+        /** Паузи після 1, 2 і більше невдалих опитувань поспіль. */
+        private val BACKOFF_MS = longArrayOf(5 * 60_000L, 10 * 60_000L)
         private const val PREFS = "monitor"
 
         @Volatile
@@ -77,22 +83,25 @@ class MonitorService : Service() {
     private suspend fun loop() {
         val repo = StationRepository(applicationContext)
         var n = 0
+        var failures = 0
         while (scope.isActive) {
             // Тримаємо процесор активним до наступного циклу; з таймаутом, щоб не «зависнути» назавжди.
-            wakeLock?.acquire(3 * INTERVAL_MS)
+            wakeLock?.acquire(BACKOFF_MS.last() + INTERVAL_MS)
             try {
-                // Режим роботи питаємо рідше: це зайвий запит із паузою.
-                val (status, event) = repo.refresh(withMode = n % 15 == 0)
+                // Режим роботи питаємо рідше (~раз на 16 хв): це зайвий запит із паузою.
+                val (status, event) = repo.refresh(withMode = n % 8 == 0)
+                failures = if (status.online) 0 else failures + 1
                 repo.refreshSchedule()
                 val schedule = repo.schedule()?.let { Schedule.now(it) }
                 event?.let { Notifications.gridEvent(applicationContext, it, schedule) }
                 updateOngoing(status)
                 StationWidget.updateAll(applicationContext)
             } catch (e: Exception) {
+                failures++
                 updateOngoingText("Помилка: ${e.message ?: e.javaClass.simpleName}")
             }
             n++
-            delay(INTERVAL_MS)
+            delay(if (failures == 0) INTERVAL_MS else BACKOFF_MS[minOf(failures, BACKOFF_MS.size) - 1])
         }
     }
 

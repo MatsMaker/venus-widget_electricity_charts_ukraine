@@ -337,15 +337,15 @@ private fun MonitorSection() {
 
     Text("Сповіщення про зникнення мережі", fontWeight = FontWeight.Bold, fontSize = 18.sp)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Стежити щохвилини", modifier = Modifier.weight(1f))
+        Text("Стежити постійно", modifier = Modifier.weight(1f))
         Switch(checked = enabled, onCheckedChange = {
             enabled = it
             MonitorService.setEnabled(context, it)
         })
     }
     Text(
-        "Поки ввімкнено, у шторці висить постійне сповіщення, а телефон опитує станцію раз на хвилину " +
-            "(це трохи витрачає заряд телефона). Без стеження віджет оновлюється раз на 15 хвилин, " +
+        "Поки ввімкнено, у шторці висить постійне сповіщення, а телефон опитує станцію раз на 2 хвилини " +
+            "(це трохи витрачає заряд телефона). Якщо станція не відповідає, опитування рідшають до 10 хвилин. Без стеження віджет оновлюється раз на 15 хвилин, " +
             "і сповіщення приходять із такою ж затримкою.",
         fontSize = 13.sp,
     )

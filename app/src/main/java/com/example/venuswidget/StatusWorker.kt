@@ -20,7 +20,7 @@ class StatusWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val repo = StationRepository(applicationContext)
         repo.refreshSchedule(force = inputData.getBoolean(KEY_FORCE, false))
-        // Якщо працює щохвилинне стеження, станцію вже опитує воно.
+        // Якщо працює постійне стеження, станцію вже опитує воно.
         if (!MonitorService.running) {
             val (_, event) = repo.refresh()
             val schedule = repo.schedule()?.let { Schedule.now(it) }

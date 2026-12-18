@@ -9,7 +9,7 @@ Gradle 9.4.1, Kotlin 2.2.10, compileSdk 37, targetSdk 36, minSdk 26.
 - `StationRepository.kt` — опитування, визначення мережі (див. `../docs/grid-detection.md`), стан у SharedPreferences
   `station`, кеш графіка YASNO (TTL 30 хв), обрана черга.
 - `ScheduleClient.kt` — HTTP до YASNO + розбір графіка (`Schedule.now()` — стан зараз і наступна зміна).
-- `MonitorService.kt` — foreground-сервіс (`specialUse`), опитування щохвилини, wake lock з таймаутом.
+- `MonitorService.kt` — foreground-сервіс (`specialUse`), опитування раз на 2 хв (після невдач 5 → 10 хв), wake lock з таймаутом.
 - `StatusWorker.kt` — WorkManager кожні 15 хв і по дотику до віджета; пропускає станцію, якщо сервіс працює.
 - `StationWidget.kt` — віджет 3×2, дизайн «B · Шкала доби» (макети: https://claude.ai/artifact/FUvg3jJKN21gGrDVvnVuAy):
   пігулка факту + «ПОЗАПЛАНОВО» + заряд; смуга доби й іконка батареї (заливка за SOC, <20 % бурштинова) —
@@ -28,6 +28,9 @@ Gradle 9.4.1, Kotlin 2.2.10, compileSdk 37, targetSdk 36, minSdk 26.
 - Android 17 вимагає runtime-дозвіл `ACCESS_LOCAL_NETWORK`, інакше станція недоступна.
 
 ## Підводні камені
+- **Не навантажувати станцію**: часте опитування й перебір /24 після кожної невдачі, схоже, перезавантажували її.
+  Тому: спільний `Mutex` на всі запити в `MarstekClient`; автопошук не частіше 30 хв (широкомовно), перебір /24 — раз на 6 год
+  або кнопкою «Знайти»; після невдачі не шукати одразу, а чекати наступного циклу.
 - У розмітці віджета не можна `<View>` (RemoteViews його не підтримує, віджет не завантажиться): роздільники — `FrameLayout`. Lint `RemoteViewLayout` це ловить.
 - `mipmap-anydpi-v26` не перейменовувати на `mipmap-anydpi` (lint радить, але збірка ламається).
 - Після `installDebug` процес убивається — стеження перезапускає `MY_PACKAGE_REPLACED`.

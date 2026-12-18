@@ -7,6 +7,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.DatagramPacket
@@ -20,6 +22,9 @@ import java.net.SocketTimeoutException
  *
  * Станція губить запити, якщо слати їх підряд, тому між запитами робимо паузу,
  * а кожен запит повторюємо кілька разів.
+ *
+ * Усі запити застосунку (стеження, фонове оновлення, кнопки на екрані) проходять
+ * через один спільний замок, тож до станції ніколи не летять два запити одночасно.
  */
 class MarstekClient(private val context: Context) {
 
@@ -29,6 +34,9 @@ class MarstekClient(private val context: Context) {
         private const val QUERY_RETRIES = 3
         private const val QUERY_PAUSE_MS = 1500L
         private const val DISCOVERY_WAIT_MS = 5000L
+
+        /** Один на весь процес: різні екземпляри клієнта не опитують станцію паралельно. */
+        private val lock = Mutex()
     }
 
     data class Device(val ip: String, val model: String, val firmware: Int)
@@ -62,7 +70,9 @@ class MarstekClient(private val context: Context) {
     }
 
     /** Один JSON-RPC запит; повертає поле result або null, якщо станція не відповіла. */
-    suspend fun query(ip: String, method: String): JSONObject? = withContext(Dispatchers.IO) {
+    suspend fun query(ip: String, method: String): JSONObject? = lock.withLock { queryLocked(ip, method) }
+
+    private suspend fun queryLocked(ip: String, method: String): JSONObject? = withContext(Dispatchers.IO) {
         val id = nextId++
         val payload = JSONObject()
             .put("id", id)
@@ -98,9 +108,17 @@ class MarstekClient(private val context: Context) {
 
     /**
      * Шукає станцію: широкомовний запит Marstek.GetDevice (як радить документація),
-     * а якщо ніхто не відповів, то запит на кожну адресу підмережі /24.
+     * а якщо ніхто не відповів і [fullScan], то запит на кожну адресу підмережі /24.
+     *
+     * Перебір /24 — це ~500 пакетів за мить; схоже, саме такі сплески перезавантажували
+     * станцію, тож він лише на вимогу користувача або зрідка (див. StationRepository).
      */
-    suspend fun discover(): Device? = withContext(Dispatchers.IO) {
+    suspend fun discover(fullScan: Boolean): Device? = lock.withLock {
+        // Після сплеску пакетів даємо станції перепочити.
+        discoverLocked(fullScan).also { delay(QUERY_PAUSE_MS) }
+    }
+
+    private suspend fun discoverLocked(fullScan: Boolean): Device? = withContext(Dispatchers.IO) {
         val (_, link) = wifi() ?: return@withContext null
         val myIp = link.address.address  // 4 байти
         val payload = JSONObject()
@@ -145,6 +163,7 @@ class MarstekClient(private val context: Context) {
             val bcast = myIp.clone().also { it[3] = 255.toByte() }
             send(InetAddress.getByAddress(bcast))
             listen()?.let { return@withContext it }
+            if (!fullScan) return@withContext null
 
             // 2) перебір усіх адрес /24, двічі: станція іноді пропускає запити
             repeat(2) {
